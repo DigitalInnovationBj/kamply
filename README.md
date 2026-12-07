@@ -39,7 +39,11 @@ Variables d'environnement : voir `.env.example`.
 
 ## Génération automatique
 
-Première étape de « Nouvelle campagne » : KAMPLY lit le site du client (page d'accueil + 2 pages utiles, adresses internes refusées), puis Gemini propose canal, objectif, zone, titres, descriptions, mots-clés, centres d'intérêt, et les images du site sont proposées comme visuels. L'étape n'apparaît que si `GEMINI_API_KEY` est défini. Quotas : 10 analyses et 60 nouvelles propositions par compte et par jour. `AI_MOCK=1` (local uniquement, sans clé) renvoie des réponses factices pour tester l'interface.
+Première étape de « Nouvelle campagne » : KAMPLY lit le site du client (page d'accueil + 2 pages utiles, adresses internes refusées), puis Gemini propose canal, objectif, zone, titres, descriptions, mots-clés, centres d'intérêt, et les images du site sont proposées comme visuels. **Désactivée pour l'instant** (constante `AI_GENERATION_ENABLED` dans `src/lib/server/ai.ts`) ; une fois réactivée, l'étape n'apparaît que si `GEMINI_API_KEY` est défini. Quotas : 10 analyses et 60 nouvelles propositions par compte et par jour. `AI_MOCK=1` (local uniquement, sans clé) renvoie des réponses factices pour tester l'interface.
+
+## Contrôle de cohérence
+
+Au récapitulatif, un contrôle sans IA (`src/lib/server/quality.ts`) lit la page de destination et vérifie les textes (règles Google et Meta), les mots-clés, les zones et le visuel. Les points rouges bloquent le lancement (le brouillon reste possible) ; le rapport est enregistré sur la campagne et visible côté admin, avec un bouton pour le relancer. La saisie de l'assistant est enregistrée automatiquement (table `wizard_draft`) et reprise au retour.
 
 ## Structure
 

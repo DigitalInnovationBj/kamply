@@ -1,10 +1,11 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { toast } from "sonner";
 import {
   IconArrowLeft,
+  IconCloudCheck,
   IconBrandFacebook,
   IconBrandGoogle,
   IconBrandInstagram,
@@ -33,18 +34,37 @@ import { targetingSummary, type Targeting } from "@/lib/targeting";
 import { Suggestions } from "./Suggestions";
 import { importSiteImage, regenerate, type Analysis } from "@/app/actions/ai";
 import { uploadToCloudinary, type UploadedImage } from "@/components/app/AvatarUploader";
-import { createCampaign } from "@/app/actions/campaigns";
+import { checkCampaign, createCampaign } from "@/app/actions/campaigns";
+import { clearWizardDraft, saveWizardDraft } from "@/app/actions/wizard-draft";
+import { QualityReportView } from "./QualityReportView";
+import type { QualityReport } from "@/lib/quality";
 import { OBJECTIVES, type ChannelKey } from "@/lib/campaigns";
 import { PLANS, formatEuros, type PlanId } from "@/lib/plans";
 import { cn } from "@/lib/utils";
 
 const STEPS = ["Canal", "Objectif", "Zone", "Annonce", "Formule", "Récapitulatif"] as const;
 
-type Props = { company: string; website?: string | null; balance: number; aiEnabled: boolean; defaultCountry?: string | null };
+/** Saisie enregistrée automatiquement (reprise au retour). */
+export type WizardDraftData = {
+  step?: number;
+  channel?: ChannelKey | null;
+  objective?: string;
+  name?: string;
+  targeting?: Targeting;
+  audience?: string;
+  keywords?: string[];
+  headline?: string;
+  description?: string;
+  landingUrl?: string;
+  image?: UploadedImage | null;
+  plan?: PlanId;
+};
+
+type Props = { company: string; website?: string | null; balance: number; aiEnabled: boolean; defaultCountry?: string | null; draft?: { data: WizardDraftData; savedAt: string } | null };
 
 type Pool = { GOOGLE: { headline: string[]; description: string[] }; META: { headline: string[]; description: string[] }; keywords: string[]; interests: string[] };
 
-export function CampaignWizard({ company, website, balance, aiEnabled, defaultCountry }: Props) {
+export function CampaignWizard({ company, website, balance, aiEnabled, defaultCountry, draft }: Props) {
   const router = useRouter();
   const O = aiEnabled ? 1 : 0;
   const steps: readonly string[] = aiEnabled ? ["Votre site", ...STEPS] : STEPS;
@@ -54,20 +74,96 @@ export function CampaignWizard({ company, website, balance, aiEnabled, defaultCo
   const [importing, setImporting] = useState<string | null>(null);
   const [broken, setBroken] = useState<string[]>([]);
   const siteImages = (analysis?.images ?? []).filter((src) => !broken.includes(src));
-  const [step, setStep] = useState(0);
-  const [channel, setChannel] = useState<ChannelKey | null>(null);
-  const [objective, setObjective] = useState("");
-  const [name, setName] = useState("");
-  const [targeting, setTargeting] = useState<Targeting>({ countries: defaultCountry ? [{ code: defaultCountry, mode: "all", cities: [] }] : [] });
-  const [audience, setAudience] = useState("");
-  const [keywords, setKeywords] = useState<string[]>([]);
+  const d0 = draft?.data;
+  const [step, setStep] = useState(() => Math.min(Math.max(d0?.step ?? 0, 0), steps.length - 1));
+  const [channel, setChannel] = useState<ChannelKey | null>(d0?.channel ?? null);
+  const [objective, setObjective] = useState(d0?.objective ?? "");
+  const [name, setName] = useState(d0?.name ?? "");
+  const [targeting, setTargeting] = useState<Targeting>(d0?.targeting?.countries?.length ? d0.targeting : { countries: defaultCountry ? [{ code: defaultCountry, mode: "all", cities: [] }] : [] });
+  const [audience, setAudience] = useState(d0?.audience ?? "");
+  const [keywords, setKeywords] = useState<string[]>(d0?.keywords ?? []);
   const [kw, setKw] = useState("");
-  const [headline, setHeadline] = useState("");
-  const [description, setDescription] = useState("");
-  const [landingUrl, setLandingUrl] = useState(website ?? "");
-  const [image, setImage] = useState<UploadedImage | null>(null);
+  const [headline, setHeadline] = useState(d0?.headline ?? "");
+  const [description, setDescription] = useState(d0?.description ?? "");
+  const [landingUrl, setLandingUrl] = useState(d0?.landingUrl ?? website ?? "");
+  const [image, setImage] = useState<UploadedImage | null>(d0?.image ?? null);
   const [uploading, setUploading] = useState<number | null>(null);
-  const [plan, setPlan] = useState<PlanId>("BASIC");
+  const [plan, setPlan] = useState<PlanId>(d0?.plan ?? "BASIC");
+  const [resumed, setResumed] = useState(!!d0);
+  const [savedAt, setSavedAt] = useState<string | null>(draft?.savedAt ?? null);
+  const [report, setReport] = useState<QualityReport | null>(null);
+  const [checking, setChecking] = useState(false);
+  const skipSave = useRef(true);
+
+  // Enregistrement automatique de la saisie (1 s après la dernière modification).
+  const snapshot = useMemo<WizardDraftData>(
+    () => ({ step, channel, objective, name, targeting, audience, keywords, headline, description, landingUrl, image, plan }),
+    [step, channel, objective, name, targeting, audience, keywords, headline, description, landingUrl, image, plan],
+  );
+  useEffect(() => {
+    if (skipSave.current) {
+      skipSave.current = false;
+      return;
+    }
+    const timer = setTimeout(async () => {
+      const r = await saveWizardDraft(snapshot).catch(() => null);
+      if (r?.ok && r.savedAt) setSavedAt(r.savedAt);
+    }, 1000);
+    return () => clearTimeout(timer);
+  }, [snapshot]);
+
+  const restart = async () => {
+    await clearWizardDraft().catch(() => null);
+    skipSave.current = true;
+    setStep(0);
+    setChannel(null);
+    setObjective("");
+    setName("");
+    setTargeting({ countries: defaultCountry ? [{ code: defaultCountry, mode: "all", cities: [] }] : [] });
+    setAudience("");
+    setKeywords([]);
+    setHeadline("");
+    setDescription("");
+    setLandingUrl(website ?? "");
+    setImage(null);
+    setPlan("BASIC");
+    setReport(null);
+    setErrors({});
+    setResumed(false);
+    setSavedAt(null);
+    toast.success("Saisie effacée. Vous repartez de zéro.");
+  };
+
+  const payload = () => ({
+    name,
+    channel: channel!,
+    objective,
+    targeting,
+    audience: channel === "META" ? audience : undefined,
+    keywords: channel === "GOOGLE" ? keywords : [],
+    headline,
+    description,
+    landingUrl,
+    plan,
+    image,
+  });
+
+  // Contrôle de cohérence à l'arrivée sur le récapitulatif.
+  const lastStep = steps.length - 1;
+  useEffect(() => {
+    if (step !== lastStep || !channel) return;
+    let alive = true;
+    setChecking(true);
+    checkCampaign(payload())
+      .then((r) => alive && setReport(r.ok ? r.data! : null))
+      .finally(() => alive && setChecking(false));
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- relancé à chaque arrivée sur le récapitulatif
+  }, [step]);
+
+  const STEP_OF = { canal: 0, objectif: 1, zone: 2, annonce: 3, formule: 4 } as const;
   const [errors, setErrors] = useState<Record<string, string | undefined>>({});
   const [state, setState] = useState<SubmitState>("idle");
   const [showPreview, setShowPreview] = useState(false);
@@ -140,7 +236,9 @@ export function CampaignWizard({ company, website, balance, aiEnabled, defaultCo
   };
 
   const price = PLANS.find((p) => p.id === plan)!.price;
-  const canPay = balance >= price;
+  const hasFunds = balance >= price;
+  const blocked = !!report?.errors;
+  const canPay = hasFunds;
   const clear = (k: string) => setErrors((e) => ({ ...e, [k]: undefined }));
 
   const validate = (s: number) => {
@@ -205,25 +303,14 @@ export function CampaignWizard({ company, website, balance, aiEnabled, defaultCo
 
   const submit = async () => {
     setState("loading");
-    const res = await createCampaign({
-      name,
-      channel: channel!,
-      objective,
-      targeting,
-      audience: channel === "META" ? audience : undefined,
-      keywords: channel === "GOOGLE" ? keywords : [],
-      headline,
-      description,
-      landingUrl,
-      plan,
-      image,
-    });
+    const res = await createCampaign(payload());
     if (!res.ok) {
       setErrors(res.fields ?? {});
       toast.error(res.error);
       await pulseState(setState, "error");
       return false;
     }
+    skipSave.current = true;
     await pulseState(setState, "success", 1300);
     if (res.data?.launched) {
       toast.success("Campagne envoyée en validation. Diffusion sous 24 h.");
@@ -239,13 +326,40 @@ export function CampaignWizard({ company, website, balance, aiEnabled, defaultCo
 
   return (
     <div ref={topRef} className={cn("scroll-mt-24", step >= 3 + O && "pb-16 lg:pb-0")}>
+      {resumed && (
+        <div className="rise mb-5 flex flex-col gap-3 rounded-2xl bg-[#18cccd]/20 px-4 py-3.5 text-sm sm:flex-row sm:items-center sm:justify-between">
+          <span>
+            <strong>Saisie reprise.</strong> Vous retrouvez votre campagne là où vous l&apos;aviez laissée.
+          </span>
+          <ConfirmDialog
+            tone="danger"
+            title="Recommencer de zéro ?"
+            description="Toute la saisie en cours de cette campagne sera effacée."
+            confirmLabel="Tout effacer"
+            onConfirm={restart}
+            trigger={
+              <button type="button" className="inline-flex h-9 items-center justify-center self-start rounded-full bg-white px-4 text-[13px] font-bold hover:bg-black hover:text-[#f5f5f3] sm:self-auto">
+                Recommencer
+              </button>
+            }
+          />
+        </div>
+      )}
+
       {/* Progression */}
       <div className="rise mb-6">
         <div className="flex items-center justify-between text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground">
           <span>
             Étape {step + 1} sur {steps.length} · <span className="text-foreground">{steps[step]}</span>
           </span>
-          <span className="tabular-nums">{Math.round(((step + 1) / steps.length) * 100)} %</span>
+          <span className="flex items-center gap-3">
+            {savedAt && (
+              <span className="hidden items-center gap-1 normal-case tracking-normal text-muted-foreground sm:inline-flex" title="La saisie est enregistrée automatiquement">
+                <IconCloudCheck size={15} /> Enregistré
+              </span>
+            )}
+            <span className="tabular-nums">{Math.round(((step + 1) / steps.length) * 100)} %</span>
+          </span>
         </div>
         <ol className="mt-3 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${steps.length}, minmax(0, 1fr))` }} aria-label="Étapes">
           {steps.map((s, i) => (
@@ -632,6 +746,9 @@ export function CampaignWizard({ company, website, balance, aiEnabled, defaultCo
                   </div>
                 ))}
               </dl>
+              <div className="mt-5">
+                <QualityReportView report={report} loading={checking} onFix={(s) => go(STEP_OF[s] + O)} />
+              </div>
             </Step>
           )}
 
@@ -655,6 +772,10 @@ export function CampaignWizard({ company, website, balance, aiEnabled, defaultCo
                   <path d="M5 12h14M13 18l6-6M13 6l6 6" />
                 </svg>
               </button>
+            ) : hasFunds && (blocked || checking) ? (
+              <SubmitButton type="button" state="idle" disabled className="sm:w-[280px] sm:mx-0">
+                {checking ? "Contrôle en cours…" : "Corrigez les points en rouge"}
+              </SubmitButton>
             ) : (
               <ConfirmDialog
                 title={canPay ? "Lancer la campagne ?" : "Enregistrer en brouillon ?"}

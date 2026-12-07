@@ -23,7 +23,14 @@ export class AiError extends Error {
 /** Réponses factices pour les tests locaux sans clé (AI_MOCK=1, jamais en production réelle). */
 export const aiMock = () => process.env.AI_MOCK === "1" && !(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY);
 
+/**
+ * Génération IA désactivée pour l'instant (pas de budget API).
+ * Pour la réactiver : passer AI_GENERATION_ENABLED à true. Tout le code reste en place.
+ */
+const AI_GENERATION_ENABLED = false;
+
 export function aiReady() {
+  if (!AI_GENERATION_ENABLED) return false;
   return !!(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY) || aiMock();
 }
 

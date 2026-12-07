@@ -252,3 +252,18 @@ export async function readSite(raw: string): Promise<SiteDigest> {
   }
   return digest;
 }
+
+/** Lecture rapide d'une seule page (contrôle de la page de destination). */
+export async function readLanding(raw: string) {
+  const start = normalizeUrl(raw);
+  const page = await fetchHtml(start);
+  const x = extract(page.html, page.url);
+  return {
+    url: page.url.href,
+    https: page.url.protocol === "https:",
+    lang: x.lang?.slice(0, 2).toLowerCase() ?? null,
+    title: x.title,
+    text: [x.title, x.description, ...x.headings, x.text].filter(Boolean).join("\n").toLowerCase(),
+    hasPhone: x.phones.length > 0 || /(\+|00)\d[\d .-]{7,}\d/.test(x.text),
+  };
+}

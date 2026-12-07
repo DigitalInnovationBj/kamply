@@ -42,6 +42,7 @@ model User {
   wallet       Wallet?
   adminEmails  AdminEmail[]
   aiRuns       AiRun[]
+  wizardDraft  WizardDraft?
   processedTxs WalletTransaction[] @relation("ProcessedBy")
 
   @@map("user")
@@ -133,6 +134,9 @@ model Campaign {
   radiusKm      Int?
   /// Zones structurées : { countries: [{ code, mode: "all" | "cities", cities: [{ name, radiusKm }] }] }
   targeting     Json?
+  /// Rapport du contrôle de cohérence automatique (au lancement ou relancé par l'admin)
+  qualityReport Json?
+  qualityCheckedAt DateTime?
   audience      String?
   keywords      String[]       @default([])
   headline      String
@@ -265,4 +269,14 @@ model AiRun {
 
   @@index([userId, createdAt])
   @@map("ai_run")
+}
+
+/// Saisie en cours de l'assistant « Nouvelle campagne », reprise au retour.
+model WizardDraft {
+  userId    String   @id
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  data      Json
+  updatedAt DateTime @updatedAt
+
+  @@map("wizard_draft")
 }

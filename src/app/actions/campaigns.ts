@@ -3,6 +3,9 @@
 import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { targetingSchema, targetingSummary } from "@/lib/targeting";
+import { checkStoredCampaign } from "@/lib/server/quality-store";
+import { runQualityCheck } from "@/lib/server/quality";
+import type { QualityReport } from "@/lib/quality";
 import { db } from "@/lib/db";
 import { getSession } from "@/lib/session";
 import { planById } from "@/lib/plans";
@@ -42,6 +45,19 @@ const schema = z.object({
 
 export type CampaignInput = z.input<typeof schema>;
 
+/** Contrôle de cohérence affiché au récapitulatif (aucune écriture en base). */
+export async function checkCampaign(input: CampaignInput): Promise<ActionResult<QualityReport>> {
+  try {
+    await userId();
+  } catch (e) {
+    return { ok: false, error: (e as Error).message };
+  }
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) return { ok: false, error: "Complétez les étapes précédentes avant le contrôle." };
+  const v = parsed.data;
+  return { ok: true, data: await runQualityCheck({ ...v, image: v.image ?? null }) };
+}
+
 /**
  * Crée la campagne. Si le solde couvre la formule, le mois est débité et la campagne part en validation ;
  * sinon elle est enregistrée en brouillon et l'utilisateur est invité à recharger.
@@ -65,10 +81,16 @@ export async function createCampaign(input: CampaignInput): Promise<ActionResult
   if (v.image && !isOwnAsset(uid, "ads", v.image.url, v.image.publicId)) return { ok: false, error: "Visuel refusé." };
 
   const plan = planById(v.plan);
+  // Contrôle de cohérence : un point bloquant empêche le lancement (le brouillon reste possible).
+  const report = await runQualityCheck({ ...v, image: v.image ?? null });
+  const balance = (await db.wallet.findUnique({ where: { userId: uid } }))?.balance ?? 0;
+  if (report.errors && balance >= plan.price) {
+    return { ok: false, code: "QUALITY", error: `Le contrôle a relevé ${report.errors} point${report.errors > 1 ? "s" : ""} à corriger avant le lancement.` };
+  }
 
   const result = await db.$transaction(async (tx) => {
     const wallet = await tx.wallet.upsert({ where: { userId: uid }, update: {}, create: { userId: uid } });
-    const canPay = wallet.balance >= plan.price;
+    const canPay = wallet.balance >= plan.price && !report.errors;
     const campaign = await tx.campaign.create({
       data: {
         userId: uid,
@@ -88,6 +110,8 @@ export async function createCampaign(input: CampaignInput): Promise<ActionResult
         imageUrl: v.image?.url ?? null,
         imagePublicId: v.image?.publicId ?? null,
         status: canPay ? "PENDING_REVIEW" : "DRAFT",
+        qualityReport: report,
+        qualityCheckedAt: new Date(),
       },
     });
     if (canPay) {
@@ -99,6 +123,7 @@ export async function createCampaign(input: CampaignInput): Promise<ActionResult
     return { id: campaign.id, launched: canPay, missing: canPay ? undefined : plan.price - wallet.balance };
   });
 
+  await db.wizardDraft.deleteMany({ where: { userId: uid } });
   revalidatePath("/app", "layout");
   return { ok: true, data: result };
 }
@@ -106,6 +131,10 @@ export async function createCampaign(input: CampaignInput): Promise<ActionResult
 /** Lance un brouillon une fois le portefeuille rechargé. */
 export async function launchDraft(id: string): Promise<ActionResult<{ missing?: number }>> {
   const uid = await userId();
+  const own = await db.campaign.findFirst({ where: { id, userId: uid }, select: { id: true } });
+  if (!own) return { ok: false, error: "Campagne introuvable." };
+  const report = await checkStoredCampaign(id);
+  if (report?.errors) return { ok: false, code: "QUALITY", error: `Le contrôle a relevé ${report.errors} point${report.errors > 1 ? "s" : ""} à corriger avant le lancement. Supprimez ce brouillon et recréez la campagne corrigée.` };
   const res = await db.$transaction(async (tx) => {
     const c = await tx.campaign.findFirst({ where: { id, userId: uid } });
     if (!c || c.status !== "DRAFT") return { ok: false as const, error: "Cette campagne ne peut pas être lancée." };

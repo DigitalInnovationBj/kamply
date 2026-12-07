@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { reconcileTopup } from "@/lib/server/topups";
+import { checkStoredCampaign } from "@/lib/server/quality-store";
 import { getSession } from "@/lib/session";
 import type { ActionResult } from "./profile";
 
@@ -125,5 +126,16 @@ export async function recheckTopup(id: string): Promise<ActionResult<{ status: s
     const status = await reconcileTopup(id);
     revalidatePath("/app/admin/recharges");
     return { ok: true, data: { status } };
+  });
+}
+
+/** Relance le contrôle de cohérence d'une campagne. */
+export async function recheckQuality(id: string): Promise<ActionResult> {
+  return guard(async () => {
+    await adminId();
+    const r = await checkStoredCampaign(id);
+    if (!r) return { ok: false, error: "Campagne introuvable." };
+    revalidatePath(`/app/admin/campagnes/${id}`);
+    return { ok: true };
   });
 }

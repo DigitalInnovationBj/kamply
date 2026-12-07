@@ -8,6 +8,9 @@ import { PerformanceChart } from "@/components/app/PerformanceChart";
 import { StatusBadge } from "@/components/app/StatusBadge";
 import { AdPreview } from "@/components/app/campaigns/AdPreview";
 import { StatForm, StatTable, StatusControl } from "@/components/app/admin/AdminCampaignTools";
+import { QualityReportView } from "@/components/app/campaigns/QualityReportView";
+import { RecheckQuality } from "@/components/app/admin/RecheckQuality";
+import { readReport } from "@/lib/quality";
 import { CHANNELS, STATUS, formatDate } from "@/lib/campaigns";
 import { formatEuros, planById } from "@/lib/plans";
 
@@ -57,6 +60,10 @@ export default async function AdminCampaignPage({ params }: PageProps<"/app/admi
             <StatusControl id={c.id} status={c.status} />
             {c.adminNote && <p className="mt-4 rounded-2xl bg-muted px-4 py-3 text-sm">Dernier message envoyé : « {c.adminNote} »</p>}
           </section>
+
+          <div className="rise">
+            <QualityReportView title="Contrôle automatique" report={readReport(c.qualityReport)} action={<RecheckQuality id={c.id} />} />
+          </div>
 
           {!canStat && (
             <p className="rise rounded-[24px] bg-card px-5 py-4 text-sm text-muted-foreground">
